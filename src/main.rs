@@ -1,24 +1,25 @@
-use structopt::StructOpt;
+use clap::Parser;
 
-#[derive(StructOpt)]
+#[derive(Parser)]
+#[command(author, version, about)]
 struct Opts {
-    #[structopt(help = "A digit sequence", parse(from_str))]
+    #[arg(help = "A digit sequence")]
     digit_sequence: String,
 }
 
 fn main() {
-    let args = Opts::from_args();
-    let digit_sequence: String = args.digit_sequence;
+    let args = Opts::parse();
+    let digit_sequence = args.digit_sequence;
 
-    if !digit_sequence.chars().all(char::is_numeric) {
-        eprintln!("Error: The digit sequence needs to be numeric");
-        std::process::exit(1);
-    }
-
-    let valid_digit_sequence: bool = luhn::valid(&digit_sequence);
-    let next_digit: char = luhn::checksum(digit_sequence.as_bytes()) as char;
+    let analysis = match luhncalc::analyze(&digit_sequence) {
+        Ok(analysis) => analysis,
+        Err(error) => {
+            eprintln!("Error: {}", error);
+            std::process::exit(1);
+        }
+    };
 
     println!("Sequence:\t{}", digit_sequence);
-    println!("Valid sequence:\t{}", valid_digit_sequence);
-    println!("Next digit:\t{}", next_digit);
+    println!("Valid sequence:\t{}", analysis.valid);
+    println!("Next digit:\t{}", analysis.next_check_digit);
 }
