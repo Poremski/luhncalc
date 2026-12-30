@@ -1,7 +1,7 @@
 [package]
 authors = ["Javier Poremski <javier@poremski.se>"]
-categories = ["algorithms", "command-line-utilities"]
-description = "Validate digit sequences with the Luhn algorithm and calculate the next check digit."
+categories = ["algorithms", "command-line-utilities", "no-std"]
+description = "A lightweight Rust library and CLI for Luhn validation and check digit calculation using a single-pass, allocation-free algorithm."
 documentation = "https://docs.rs/luhncalc"
 edition = "2018"
 keywords = ["luhn", "checksum", "check-digit", "validation", "mod10"]
@@ -12,5 +12,14 @@ repository = "https://github.com/Poremski/luhncalc"
 rust-version = "1.87"
 version = "1.1.1"
 
+[features]
+default = ["cli"]
+cli = ["dep:clap"]
+
 [dependencies]
-clap = { version = "4.5", features = ["derive"] }
+clap = { version = "4.5", features = ["derive"], optional = true }
+
+[[bin]]
+name = "luhncalc"
+path = "src/main.rs"
+required-features = ["cli"]

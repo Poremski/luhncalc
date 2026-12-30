@@ -1,3 +1,6 @@
+#![no_std]
+#![forbid(unsafe_code)]
+
 //! Reusable helpers for validating digit sequences with the Luhn algorithm.
 //!
 //! # Examples
@@ -16,8 +19,8 @@
 //! # }
 //! ```
 
-use std::error::Error;
-use std::fmt;
+use core::error::Error;
+use core::fmt;
 
 /// The combined result of validating a digit sequence and computing the next
 /// check digit for that sequence.
@@ -112,9 +115,14 @@ pub fn analyze(sequence: &str) -> Result<Analysis, DigitSequenceError> {
     })
 }
 
+// Enable the standard library for unit tests.
+#[cfg(test)]
+extern crate std;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::format;
 
     /// Validates invalid sequence.
     #[test]
