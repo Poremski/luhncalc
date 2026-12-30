@@ -23,3 +23,10 @@ clap = { version = "4.5", features = ["derive"], optional = true }
 name = "luhncalc"
 path = "src/main.rs"
 required-features = ["cli"]
+
+[dev-dependencies]
+criterion = { version = "0.8.2", features = ["html_reports"] }
+
+[[bench]]
+name = "luhn"
+harness = false
