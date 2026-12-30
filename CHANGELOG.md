@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-30
+
+### Fixed
+
+- Fix integer overflow when calculating check digits for long digit
+  sequences, which could cause panics in debug builds and incorrect
+  results in release builds.
+
+### Changed
+
+- Replace the external `luhn` dependency with an internal,
+  allocation-free implementation.
+- Calculate both Luhn checksums in a single pass.
+- Improve performance and reduce memory usage.
+
+### Added
+
+- Add regression tests for integer overflow, block boundaries,
+  leading zeros and invalid input.
+
 ## [1.1.0] - 2026-04-05
 
 ### Added
@@ -30,10 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Validate digit sequence usign Luhn algorithm
+- Validate digit sequence using Luhn algorithm
 - Calculate the sequence’s next validation digit
 
-[unreleased]: https://github.com/Poremski/luhncalc/compare/v1.1.0...develop
+[unreleased]: https://github.com/Poremski/luhncalc/compare/v1.1.1...develop
+[1.1.1]: https://github.com/Poremski/luhncalc/releases/tag/v1.1.1
 [1.1.0]: https://github.com/Poremski/luhncalc/releases/tag/v1.1.0
 [1.0.1]: https://github.com/poremski/luhncalc/releases/tag/v1.0.1
 [1.0.0]: https://github.com/poremski/luhncalc/releases/tag/v1.0.0

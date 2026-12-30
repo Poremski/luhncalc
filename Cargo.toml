@@ -1,16 +1,16 @@
 [package]
 authors = ["Javier Poremski <javier@poremski.se>"]
-categories = ["command-line-utilities"]
+categories = ["algorithms", "command-line-utilities"]
 description = "Validate digit sequences with the Luhn algorithm and calculate the next check digit."
 documentation = "https://docs.rs/luhncalc"
 edition = "2018"
-keywords = ["terminal", "math", "security", "utility", "tool"]
-license = "MIT/Apache-2.0"
+keywords = ["luhn", "checksum", "check-digit", "validation", "mod10"]
+license = "MIT OR Apache-2.0"
 name = "luhncalc"
 readme = "README.md"
 repository = "https://github.com/Poremski/luhncalc"
-version = "1.1.1"
 rust-version = "1.87"
+version = "1.1.1"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }

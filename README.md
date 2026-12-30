@@ -3,7 +3,9 @@
 [![crates.io version][1]][2] [![CI][3]][4]
 [![downloads][5]][6] [![docs.rs docs][7]][8]
 
-`luhncalc` is a small crate that works both as a command-line utility and as a Rust library for validating digit sequences with the Luhn algorithm and calculating the next check digit.
+`luhncalc` is a lightweight command-line utility and Rust library for validating digit sequences using the Luhn algorithm and calculating check digits.
+
+The implementation processes digit sequences in a single pass without heap allocations and uses constant auxiliary memory.
 
 # Command line usage
 
@@ -66,7 +68,7 @@ at your option.
 
 ## Contribution
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-20 license, shall be dual licensed as above, without any additional terms or conditions.
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
 [1]: https://img.shields.io/crates/v/luhncalc.svg?style=flat-square
 [2]: https://crates.io/crates/luhncalc
