@@ -42,6 +42,9 @@ jobs:
       - name: Run documentation tests
         run: cargo test --locked --doc --all-features
 
+      - name: Compile benchmarks
+        run: cargo bench --locked --bench luhn --no-run
+
   msrv:
     name: Minimum Supported Rust Version
     runs-on: ubuntu-latest
