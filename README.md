@@ -1,82 +1,156 @@
 # luhncalc
 
-[![crates.io version][1]][2] [![CI][3]][4]
-[![downloads][5]][6] [![docs.rs docs][7]][8]
+[![crates.io version][version]][crate]
+[![CI][ci]][workflow]
+[![API documentation][docs-badge]][docs]
+[![Downloads][downloads]][crate]
 
-`luhncalc` is a lightweight command-line utility and Rust library for validating digit sequences using the Luhn algorithm and calculating check digits.
+Use `luhncalc` from the command line or Rust to check a digit sequence
+against the Luhn algorithm and calculate the check digit to append.
 
-The implementation processes digit sequences in a single pass without heap allocations and uses constant auxiliary memory.
+For example, `1234567890` fails the Luhn check. Append `3` and the
+resulting sequence, `12345678903`, passes.
 
-# Command line usage
+## Command line
 
-Validate the following invalid digit sequence `1234567890`:
+Install the latest published release with Cargo.
 
-```bash
-> luhncalc 1234567890
+```sh
+cargo install luhncalc
+```
 
+Pass the sequence as a single argument.
+
+```sh
+luhncalc 1234567890
+```
+
+```text
 Sequence:       1234567890
 Valid sequence: false
 Next digit:     3
 ```
 
-Validate the following valid digit sequence `12345678903`:
+Run the check again with the suggested digit appended.
 
-```bash
-> luhncalc 12345678903
+```sh
+luhncalc 12345678903
+```
 
+```text
 Sequence:       12345678903
 Valid sequence: true
 Next digit:     1
 ```
 
-# Library usage
+**Why does a valid sequence still have a next digit?** The two results
+answer different questions. `Valid sequence` checks the digits as supplied.
+`Next digit` treats the entire input as the start of a longer sequence.
+Here, appending `1` makes `123456789031` valid too.
 
-Add the crate to your project:
+### Input and exit status
 
-```toml
-[dependencies]
-luhncalc = "1"
+Supply one or more ASCII digits (`0–9`). Leading zeros are preserved.
+Spaces, hyphens and non-ASCII digits are rejected.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Analysis completed, even if the sequence failed the Luhn check. |
+| `1` | The supplied sequence was empty or contained a character outside ASCII 0–9. |
+| `2` | The command line was invalid, for example because the argument was missing. |
+
+For a pass/fail decision in Rust, use [`validate`][validate] directly.
+
+## Rust library
+
+Add the crate to your project.
+
+```sh
+cargo add luhncalc
 ```
 
-Use one of the public functions from Rust code:
+| Function | What it returns on success |
+| --- | --- |
+| [`validate`][validate] | A `bool` indicating whether the sequence passes the Luhn check. |
+| [`calculate_check_digit`][calculate] | The `char` to append to the sequence. |
+| [`analyze`][analyze] | An `Analysis` containing both `valid` and `next_check_digit`. |
+
+Use `analyze` when you need both results. To build a valid sequence,
+append the returned digit yourself.
 
 ```rust
-use luhncalc::{analyze, calculate_check_digit, validate};
+use luhncalc::{analyze, validate, DigitSequenceError};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(validate("12345678903")?, true);
-    assert_eq!(calculate_check_digit("1234567890")?, '3');
+/// Append a check digit and verify the resulting sequence.
+fn main() -> Result<(), DigitSequenceError> {
+    let mut sequence = String::from("1234567890");
+    let result = analyze(&sequence)?;
 
-    let analysis = analyze("12345678903")?;
-    assert_eq!(analysis.valid, true);
-    assert_eq!(analysis.next_check_digit, '1');
+    assert!(!result.valid);
+    assert_eq!(result.next_check_digit, '3');
+
+    sequence.push(result.next_check_digit);
+    assert!(validate(&sequence)?);
 
     Ok(())
 }
 ```
 
-The library returns an error when the digit sequence is empty or contains anything other than ASCII digits `0-9`.
+### Error handling
 
-# License
+All three functions accept `&str` and return a `Result`. A failed checksum
+is a successful validation call with the value `false`. Malformed input
+returns a [`DigitSequenceError`][error].
 
-This project is licensed under either of
+```rust
+use luhncalc::{validate, DigitSequenceError};
 
-- [the Apache License, Version 2.0](./LICENSE-APACHE)
-- [the MIT license](./LICENSE-MIT)
+assert_eq!(validate("1234567890"), Ok(false));
+assert_eq!(validate(""), Err(DigitSequenceError::Empty));
+assert_eq!(validate("12-34"), Err(DigitSequenceError::NonAsciiDigit));
+```
 
-at your option.
+## Implementation
+
+The library computes both sums in a single pass, using constant extra
+space and no heap allocations. It reduces each sum modulo 10 after each
+block of 4,096 digits to prevent overflow on long inputs.
+
+A passing checksum alone cannot establish that an identifier was issued
+or that it meets a particular format's length requirements.
+
+## Development
+
+The minimum supported Rust version is [1.87](Cargo.toml).
+From the repository root, run the tests in both build profiles.
+
+```sh
+cargo test --locked
+cargo test --locked --release
+```
+
+See the [changelog](CHANGELOG.md) for release history.
+
+## License
+
+You may use this project under either the [MIT License](LICENSE-MIT)
+or the [Apache License, Version 2.0](LICENSE-APACHE), at your option.
 
 ## Contribution
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in the work by you, as defined in the Apache-2.0
+license, shall be dual licensed as above, without any additional terms
+or conditions.
 
-[1]: https://img.shields.io/crates/v/luhncalc.svg?style=flat-square
-[2]: https://crates.io/crates/luhncalc
-[3]: https://img.shields.io/github/actions/workflow/status/Poremski/luhncalc/ci.yml?branch=main&style=flat-square
-[4]: https://github.com/Poremski/luhncalc/actions/workflows/ci.yml
-[5]: https://img.shields.io/crates/d/luhncalc.svg?style=flat-square
-[6]: https://crates.io/crates/luhncalc
-[7]: https://img.shields.io/badge/docs-latest-blue.svg?style=flat-square
-[8]: https://docs.rs/luhncalc
-
-[releases]: https://github.com/Poremski/luhncalc/releases
+[version]: https://img.shields.io/crates/v/luhncalc.svg?style=flat-square
+[crate]: https://crates.io/crates/luhncalc
+[ci]: https://img.shields.io/github/actions/workflow/status/Poremski/luhncalc/ci.yml?branch=main&style=flat-square
+[workflow]: https://github.com/Poremski/luhncalc/actions/workflows/ci.yml
+[downloads]: https://img.shields.io/crates/d/luhncalc.svg?style=flat-square
+[docs-badge]: https://img.shields.io/badge/docs-latest-blue.svg?style=flat-square
+[docs]: https://docs.rs/luhncalc
+[validate]: https://docs.rs/luhncalc/latest/luhncalc/fn.validate.html
+[calculate]: https://docs.rs/luhncalc/latest/luhncalc/fn.calculate_check_digit.html
+[analyze]: https://docs.rs/luhncalc/latest/luhncalc/fn.analyze.html
+[error]: https://docs.rs/luhncalc/latest/luhncalc/enum.DigitSequenceError.html
