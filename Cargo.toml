@@ -4,14 +4,13 @@ categories = ["command-line-utilities"]
 description = "Validate digit sequences with the Luhn algorithm and calculate the next check digit."
 documentation = "https://docs.rs/luhncalc"
 edition = "2018"
-homepage = "https://github.com/poremski/luhncalc"
 keywords = ["terminal", "math", "security", "utility", "tool"]
 license = "MIT/Apache-2.0"
 name = "luhncalc"
 readme = "README.md"
-repository = "https://github.com/poremski/luhncalc"
-version = "1.1.0"
+repository = "https://github.com/Poremski/luhncalc"
+version = "1.1.1"
+rust-version = "1.87"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
-luhn = "1.0"
