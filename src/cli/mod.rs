@@ -2,6 +2,7 @@
 
 mod args;
 mod input;
+mod json;
 mod output;
 
 use std::io::{self, BufRead, BufWriter, Write};
@@ -12,7 +13,7 @@ use luhncalc::DigitSequenceError;
 
 use self::args::{Args, Operation, OutputMode};
 
-/// Exit status for malformed input in explicit operation modes.
+/// Exit status for malformed input outside legacy text analysis.
 const EXIT_INVALID_INPUT: u8 = 2;
 
 /// Exit status for input and output failures.
@@ -33,14 +34,18 @@ impl Status {
     /// Convert a processing outcome into a process exit code.
     ///
     /// Preserve the legacy exit status for malformed input when
-    /// analyzing a single positional argument.
+    /// analyzing a single positional argument in text mode.
     fn exit_code(self, args: &Args) -> ExitCode {
         match self {
             Self::Success => ExitCode::SUCCESS,
 
             Self::InvalidChecksum => ExitCode::FAILURE,
 
-            Self::InvalidInput if !args.uses_stdin() && args.operation() == Operation::Analyze => {
+            Self::InvalidInput
+                if !args.uses_stdin()
+                    && args.operation() == Operation::Analyze
+                    && args.output_mode() == OutputMode::Text =>
+            {
                 ExitCode::FAILURE
             }
 
@@ -142,7 +147,12 @@ fn process_stream<R: BufRead, W: Write, E: Write>(
     if line_number == 0 {
         *status = Status::InvalidInput;
 
-        writeln!(errors, "Error: standard input is empty")?;
+        match output_mode {
+            OutputMode::Json => json::write_empty_input(writer)?,
+            OutputMode::Text | OutputMode::Quiet => {
+                writeln!(errors, "Error: standard input is empty")?
+            }
+        }
     }
 
     Ok(())
@@ -184,12 +194,15 @@ fn process_sequence<W: Write, E: Write>(
     match output_mode {
         OutputMode::Text => output::write_result(writer, operation, sequence, analysis),
 
+        OutputMode::Json => json::write_result(writer, operation, sequence, analysis, line_number),
+
         OutputMode::Quiet => Ok(()),
     }
 }
 
 /// Report malformed input according to the selected output mode.
 ///
+/// JSON errors are emitted as records on stdout.
 /// Human-readable diagnostics are written to stderr. Streaming
 /// operations also emit an error placeholder to preserve record
 /// alignment unless quiet mode is enabled.
@@ -204,6 +217,8 @@ fn report_input_error<W: Write, E: Write>(
     line_number: Option<u64>,
 ) -> io::Result<()> {
     match output_mode {
+        OutputMode::Json => json::write_error(writer, error, line_number),
+
         OutputMode::Text | OutputMode::Quiet => {
             match line_number {
                 Some(line) => {

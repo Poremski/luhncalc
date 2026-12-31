@@ -24,6 +24,9 @@ pub(super) enum OutputMode {
     /// Human-readable output.
     Text,
 
+    /// Emit one JSON object per sequence.
+    Json,
+
     /// Suppress normal output.
     Quiet,
 }
@@ -52,6 +55,15 @@ pub(super) struct Args {
     /// Append the next check digit to the sequence.
     #[arg(short = 'a', long, help_heading = "Operations")]
     append: bool,
+
+    /// Write JSON for a single sequence or JSON Lines for stdin.
+    #[arg(
+        short = 'j',
+        long,
+        conflicts_with = "quiet",
+        help_heading = "Output options"
+    )]
+    json: bool,
 
     /// Suppress normal output when validating sequences.
     #[arg(
@@ -89,7 +101,9 @@ impl Args {
     ///
     /// Human-readable text is used when no output flag is specified.
     pub(super) fn output_mode(&self) -> OutputMode {
-        if self.quiet {
+        if self.json {
+            OutputMode::Json
+        } else if self.quiet {
             OutputMode::Quiet
         } else {
             OutputMode::Text
