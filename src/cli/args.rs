@@ -52,6 +52,10 @@ pub(super) struct Args {
         help_heading = "Output options"
     )]
     pub(super) quiet: bool,
+
+    /// Stop processing at the first input or validation failure.
+    #[arg(short = 'f', long, help_heading = "Processing options")]
+    pub(super) fail_fast: bool,
 }
 
 impl Args {
@@ -74,6 +78,23 @@ impl Args {
     /// Return whether sequences should be read from standard input.
     pub(super) fn uses_stdin(&self) -> bool {
         self.sequence == "-"
+    }
+
+    /// Validate argument combinations that depend on positional values.
+    ///
+    /// Fail-fast processing is only meaningful for standard input.
+    pub(super) fn validate_options(&self) -> Result<(), clap::Error> {
+        use clap::CommandFactory;
+        use clap::error::ErrorKind;
+
+        if self.fail_fast && !self.uses_stdin() {
+            return Err(Self::command().error(
+                ErrorKind::ArgumentConflict,
+                "--fail-fast requires standard input ('-')",
+            ));
+        }
+
+        Ok(())
     }
 }
 
@@ -243,5 +264,53 @@ mod tests {
         use clap::CommandFactory;
 
         Args::command().debug_assert();
+    }
+
+    /// Verify that fail-fast mode is disabled by default.
+    #[test]
+    fn fail_fast_is_disabled_by_default() {
+        let args = Args::try_parse_from(["luhncalc", "-"]).unwrap();
+
+        assert!(!args.fail_fast);
+    }
+
+    /// Accept fail-fast mode when reading from standard input.
+    #[test]
+    fn accepts_fail_fast_with_stdin() {
+        for flag in ["-f", "--fail-fast"] {
+            let args = Args::try_parse_from(["luhncalc", flag, "-"]).unwrap();
+
+            assert!(args.fail_fast);
+            assert!(args.validate_options().is_ok());
+        }
+    }
+
+    /// Accept fail-fast mode with all supported operations.
+    #[test]
+    fn accepts_fail_fast_with_operations() {
+        for flags in ["-vf", "-cf", "-af", "-vqf"] {
+            let args = Args::try_parse_from(["luhncalc", flags, "-"]).unwrap();
+
+            assert!(args.fail_fast);
+            assert!(args.validate_options().is_ok());
+        }
+    }
+
+    /// Reject fail-fast mode for positional digit sequences.
+    #[test]
+    fn rejects_fail_fast_without_stdin() {
+        let args = Args::try_parse_from(["luhncalc", "--fail-fast", "1234567890"]).unwrap();
+
+        let error = args.validate_options().unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    /// Preserve normal argument handling without fail-fast mode.
+    #[test]
+    fn accepts_regular_input_without_fail_fast() {
+        let args = Args::try_parse_from(["luhncalc", "--validate", "1234567890"]).unwrap();
+
+        assert!(args.validate_options().is_ok());
     }
 }

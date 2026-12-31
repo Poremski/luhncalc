@@ -52,6 +52,10 @@ impl Status {
 pub(crate) fn run() -> ExitCode {
     let args = Args::parse();
 
+    if let Err(error) = args.validate_options() {
+        error.exit();
+    }
+
     execute(&args)
 }
 
@@ -101,7 +105,7 @@ fn execute(args: &Args) -> ExitCode {
 /// Process an input stream one sequence at a time.
 ///
 /// Reuse a single byte buffer and continue processing after malformed
-/// sequences or invalid checksums.
+/// sequences or invalid checksums unless fail-fast mode is enabled.
 ///
 /// # Errors
 /// Returns an error if reading or writing fails.
@@ -124,6 +128,11 @@ fn process_stream<R: BufRead, W: Write, E: Write>(
         }
 
         process_sequence(writer, errors, args, &buffer, Some(line_number), status)?;
+
+        // Stop after reporting the first unsuccessful result.
+        if args.fail_fast && *status != Status::Success {
+            break;
+        }
     }
 
     if line_number == 0 {
@@ -541,5 +550,102 @@ mod tests {
         );
 
         assert!(result.is_err());
+    }
+
+    /// Stop at the first invalid checksum during validation.
+    #[test]
+    fn fail_fast_stops_at_invalid_checksum() {
+        let (status, output, errors) = run_stream(
+            &["luhncalc", "-vf", "-"],
+            b"12345678903\n1234567890\n79927398713\n",
+        );
+
+        assert_eq!(status, ExitCode::FAILURE);
+        assert_eq!(output, b"true\nfalse\n");
+        assert!(errors.is_empty());
+    }
+
+    /// Stop at the first malformed input sequence.
+    #[test]
+    fn fail_fast_stops_at_invalid_input() {
+        let (status, output, errors) = run_stream(
+            &["luhncalc", "-vf", "-"],
+            b"12345678903\nABC\n79927398713\n",
+        );
+
+        assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+        assert_eq!(output, b"true\nerror\n");
+
+        assert_eq!(
+            errors,
+            b"Error: line 2: digit sequence must contain only ASCII digits\n"
+        );
+    }
+
+    /// Suppress normal output when quiet and fail-fast modes are combined.
+    #[test]
+    fn quiet_fail_fast_stops_at_invalid_checksum() {
+        let (status, output, errors) = run_stream(
+            &["luhncalc", "-vqf", "-"],
+            b"12345678903\n1234567890\nABC\n",
+        );
+
+        assert_eq!(status, ExitCode::FAILURE);
+        assert!(output.is_empty());
+        assert!(errors.is_empty());
+    }
+
+    /// Process all valid sequences when fail-fast mode is enabled.
+    #[test]
+    fn fail_fast_processes_all_valid_sequences() {
+        let (status, output, errors) =
+            run_stream(&["luhncalc", "-vf", "-"], b"12345678903\n79927398713\n0\n");
+
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert_eq!(output, b"true\ntrue\ntrue\n");
+        assert!(errors.is_empty());
+    }
+
+    /// Check digit calculation must ignore invalid checksums.
+    #[test]
+    fn fail_fast_check_digit_ignores_invalid_checksums() {
+        let (status, output, errors) =
+            run_stream(&["luhncalc", "-cf", "-"], b"1234567890\n7992739871\n19\n");
+
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert_eq!(output, b"3\n3\n0\n");
+        assert!(errors.is_empty());
+    }
+
+    /// Stop appending check digits at the first malformed sequence.
+    #[test]
+    fn fail_fast_append_stops_at_invalid_input() {
+        let (status, output, errors) =
+            run_stream(&["luhncalc", "-af", "-"], b"1234567890\nABC\n7992739871\n");
+
+        assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+        assert_eq!(output, b"12345678903\nerror\n");
+        assert!(!errors.is_empty());
+    }
+
+    /// Stop at an empty input line.
+    #[test]
+    fn fail_fast_stops_at_empty_line() {
+        let (status, output, errors) = run_stream(&["luhncalc", "-vf", "-"], b"0\n\n0\n");
+
+        assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+        assert_eq!(output, b"true\nerror\n");
+
+        assert_eq!(errors, b"Error: line 2: digit sequence cannot be empty\n");
+    }
+
+    /// Return the first failure status without examining subsequent lines.
+    #[test]
+    fn fail_fast_preserves_first_failure_status() {
+        let (status, output, errors) = run_stream(&["luhncalc", "-vf", "-"], b"1234567890\nABC\n");
+
+        assert_eq!(status, ExitCode::FAILURE);
+        assert_eq!(output, b"false\n");
+        assert!(errors.is_empty());
     }
 }
