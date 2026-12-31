@@ -27,7 +27,7 @@ pub(super) enum Operation {
         .multiple(false)
 ))]
 pub(super) struct Args {
-    /// An ASCII digit sequence.
+    /// An ASCII digit sequence or '-' to read one sequence per line from stdin.
     #[arg(value_name = "SEQUENCE")]
     pub(super) sequence: String,
 
@@ -43,7 +43,7 @@ pub(super) struct Args {
     #[arg(short = 'a', long, help_heading = "Operations")]
     append: bool,
 
-    /// Suppress normal output when validating a sequence.
+    /// Suppress normal output when validating sequences.
     #[arg(
         short = 'q',
         long,
@@ -69,6 +69,11 @@ impl Args {
         } else {
             Operation::Analyze
         }
+    }
+
+    /// Return whether sequences should be read from standard input.
+    pub(super) fn uses_stdin(&self) -> bool {
+        self.sequence == "-"
     }
 }
 
@@ -189,6 +194,47 @@ mod tests {
 
             assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
         }
+    }
+
+    /// Recognize a single dash as standard input.
+    #[test]
+    fn accepts_stdin() {
+        let args = Args::try_parse_from(["luhncalc", "-"]).unwrap();
+
+        assert!(args.uses_stdin());
+        assert_eq!(args.operation(), Operation::Analyze);
+    }
+
+    /// Recognize standard input with all supported operations.
+    #[test]
+    fn accepts_stdin_with_operations() {
+        for (flag, expected) in [
+            ("-v", Operation::Validate),
+            ("-c", Operation::CheckDigit),
+            ("-a", Operation::Append),
+        ] {
+            let args = Args::try_parse_from(["luhncalc", flag, "-"]).unwrap();
+
+            assert!(args.uses_stdin());
+            assert_eq!(args.operation(), expected);
+        }
+    }
+
+    /// Support quiet validation of standard input.
+    #[test]
+    fn accepts_quiet_stdin_validation() {
+        let args = Args::try_parse_from(["luhncalc", "-vq", "-"]).unwrap();
+
+        assert!(args.uses_stdin());
+        assert!(args.quiet);
+    }
+
+    /// Treat a regular digit sequence as a positional argument.
+    #[test]
+    fn regular_sequence_does_not_use_stdin() {
+        let args = Args::try_parse_from(["luhncalc", "1234567890"]).unwrap();
+
+        assert!(!args.uses_stdin());
     }
 
     /// Verify that the Clap configuration is internally consistent.

@@ -1,13 +1,13 @@
 //! Command-line application logic.
 
 mod args;
+mod input;
 mod output;
 
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufRead, BufWriter, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
-use luhncalc::Analysis;
 
 use self::args::{Args, Operation};
 
@@ -17,253 +17,529 @@ const EXIT_INVALID_INPUT: u8 = 2;
 /// Exit status for input and output failures.
 const EXIT_IO_ERROR: u8 = 3;
 
-/// Parse arguments and execute the requested operation.
+/// Processing outcome ordered by severity.
+///
+/// The ordering allows multiple results to be combined while
+/// preserving the most severe outcome encountered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Status {
+    Success,
+    InvalidChecksum,
+    InvalidInput,
+}
+
+impl Status {
+    /// Convert a processing outcome into a process exit code.
+    ///
+    /// Preserve the legacy exit status for malformed input when
+    /// analyzing a single positional argument.
+    fn exit_code(self, args: &Args) -> ExitCode {
+        match self {
+            Self::Success => ExitCode::SUCCESS,
+
+            Self::InvalidChecksum => ExitCode::FAILURE,
+
+            Self::InvalidInput if !args.uses_stdin() && args.operation() == Operation::Analyze => {
+                ExitCode::FAILURE
+            }
+
+            Self::InvalidInput => ExitCode::from(EXIT_INVALID_INPUT),
+        }
+    }
+}
+
+/// Parse command-line arguments and run the application.
 pub(crate) fn run() -> ExitCode {
     let args = Args::parse();
 
     execute(&args)
 }
 
-/// Execute the requested operation using buffered standard output.
+/// Execute the selected operation using buffered standard output.
 ///
-/// Output is explicitly flushed to ensure that deferred write errors
-/// are detected before the application exits.
+/// Output is explicitly flushed to detect deferred write errors.
 fn execute(args: &Args) -> ExitCode {
     let stdout = io::stdout();
+    let stderr = io::stderr();
+
     let mut writer = BufWriter::new(stdout.lock());
+    let mut errors = stderr.lock();
 
-    let result = process_sequence(&mut writer, args, args.sequence.as_bytes()).and_then(|status| {
-        writer.flush()?;
+    let mut status = Status::Success;
 
-        Ok(status)
-    });
+    let result = if args.uses_stdin() {
+        let stdin = io::stdin();
+        let mut reader = stdin.lock();
 
-    match result {
-        Ok(status) => status,
-        Err(error) => io_error_exit_code(error),
-    }
-}
-
-/// Process a single ASCII digit sequence.
-///
-/// Quiet mode suppresses normal output while preserving validation
-/// results and error messages.
-fn process_sequence<W: Write>(
-    writer: &mut W,
-    args: &Args,
-    sequence: &[u8],
-) -> io::Result<ExitCode> {
-    let operation = args.operation();
-
-    let analysis = match luhncalc::analyze_bytes(sequence) {
-        Ok(analysis) => analysis,
-        Err(error) => {
-            eprintln!("Error: {error}");
-
-            return Ok(input_error_exit_code(operation));
-        }
+        process_stream(&mut reader, &mut writer, &mut errors, args, &mut status)
+    } else {
+        process_sequence(
+            &mut writer,
+            &mut errors,
+            args,
+            args.sequence.as_bytes(),
+            None,
+            &mut status,
+        )
     };
 
-    if !args.quiet {
-        output::write_result(writer, operation, sequence, analysis)?;
-    }
+    let result = result.and_then(|()| writer.flush());
 
-    Ok(operation_exit_code(operation, analysis))
-}
+    match result {
+        Ok(()) => status.exit_code(args),
 
-/// Determine the exit status of a completed operation.
-///
-/// Only explicit validation treats an invalid checksum as a failure.
-fn operation_exit_code(operation: Operation, analysis: Analysis) -> ExitCode {
-    match operation {
-        Operation::Validate if !analysis.valid => ExitCode::FAILURE,
-        _ => ExitCode::SUCCESS,
-    }
-}
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => status.exit_code(args),
 
-/// Determine the exit status for malformed input.
-///
-/// Preserve the legacy exit status for the default analysis mode.
-fn input_error_exit_code(operation: Operation) -> ExitCode {
-    match operation {
-        Operation::Analyze => ExitCode::FAILURE,
-        _ => ExitCode::from(EXIT_INVALID_INPUT),
-    }
-}
-
-/// Handle input and output errors.
-///
-/// A closed downstream pipe is treated as normal termination.
-fn io_error_exit_code(error: io::Error) -> ExitCode {
-    match error.kind() {
-        io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
-        _ => {
-            eprintln!("Error: {error}");
+        Err(error) => {
+            let _ = writeln!(errors, "Error: {error}");
 
             ExitCode::from(EXIT_IO_ERROR)
         }
     }
 }
 
+/// Process an input stream one sequence at a time.
+///
+/// Reuse a single byte buffer and continue processing after malformed
+/// sequences or invalid checksums.
+///
+/// # Errors
+/// Returns an error if reading or writing fails.
+fn process_stream<R: BufRead, W: Write, E: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    errors: &mut E,
+    args: &Args,
+    status: &mut Status,
+) -> io::Result<()> {
+    let mut buffer = Vec::new();
+    let mut line_number = 0u64;
+
+    while input::read_sequence(reader, &mut buffer)? {
+        line_number += 1;
+
+        // Separate full analysis blocks with a blank line.
+        if line_number > 1 && args.operation() == Operation::Analyze {
+            writer.write_all(b"\n")?;
+        }
+
+        process_sequence(writer, errors, args, &buffer, Some(line_number), status)?;
+    }
+
+    if line_number == 0 {
+        *status = Status::InvalidInput;
+
+        writeln!(errors, "Error: standard input is empty")?;
+    }
+
+    Ok(())
+}
+
+/// Process a single sequence from an argument or input stream.
+///
+/// Malformed input is reported separately from checksum failures.
+/// Streaming operations preserve one output record per input line.
+///
+/// # Errors
+/// Returns an error if writing the result or diagnostic fails.
+fn process_sequence<W: Write, E: Write>(
+    writer: &mut W,
+    errors: &mut E,
+    args: &Args,
+    sequence: &[u8],
+    line_number: Option<u64>,
+    status: &mut Status,
+) -> io::Result<()> {
+    let operation = args.operation();
+
+    let analysis = match luhncalc::analyze_bytes(sequence) {
+        Ok(analysis) => analysis,
+
+        Err(error) => {
+            *status = Status::InvalidInput;
+
+            match line_number {
+                Some(line) => {
+                    writeln!(errors, "Error: line {line}: {error}")?;
+
+                    if !args.quiet {
+                        writer.write_all(b"error\n")?;
+                    }
+                }
+
+                None => {
+                    writeln!(errors, "Error: {error}")?;
+                }
+            }
+
+            return Ok(());
+        }
+    };
+
+    if operation == Operation::Validate && !analysis.valid {
+        *status = (*status).max(Status::InvalidChecksum);
+    }
+
+    if !args.quiet {
+        output::write_result(writer, operation, sequence, analysis)?;
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
-    /// Create an analysis result for exit status tests.
-    fn analysis(valid: bool) -> Analysis {
-        Analysis {
-            valid,
-            next_check_digit: '3',
-        }
+    /// Process a positional argument using in-memory output buffers.
+    fn run_single(arguments: &[&str]) -> (ExitCode, Vec<u8>, Vec<u8>) {
+        let args = Args::try_parse_from(arguments.iter().copied()).unwrap();
+
+        let mut output = Vec::new();
+        let mut errors = Vec::new();
+        let mut status = Status::Success;
+
+        process_sequence(
+            &mut output,
+            &mut errors,
+            &args,
+            args.sequence.as_bytes(),
+            None,
+            &mut status,
+        )
+        .unwrap();
+
+        (status.exit_code(&args), output, errors)
     }
 
-    /// Full analysis must succeed regardless of checksum validity.
+    /// Process standard input using in-memory input and output buffers.
+    fn run_stream(arguments: &[&str], input: &[u8]) -> (ExitCode, Vec<u8>, Vec<u8>) {
+        let args = Args::try_parse_from(arguments.iter().copied()).unwrap();
+
+        let mut reader = Cursor::new(input);
+        let mut output = Vec::new();
+        let mut errors = Vec::new();
+        let mut status = Status::Success;
+
+        process_stream(&mut reader, &mut output, &mut errors, &args, &mut status).unwrap();
+
+        (status.exit_code(&args), output, errors)
+    }
+
+    /// Full analysis must succeed for a well-formed invalid checksum.
     #[test]
-    fn analysis_always_succeeds_for_well_formed_input() {
-        for valid in [true, false] {
-            assert_eq!(
-                operation_exit_code(Operation::Analyze, analysis(valid)),
-                ExitCode::SUCCESS
-            );
-        }
+    fn analysis_succeeds_for_invalid_checksum() {
+        let (status, output, errors) = run_single(&["luhncalc", "1234567890"]);
+
+        assert_eq!(status, ExitCode::SUCCESS);
+
+        assert_eq!(
+            output,
+            b"Sequence:\t1234567890\nValid sequence:\tfalse\nNext digit:\t3\n"
+        );
+
+        assert!(errors.is_empty());
     }
 
     /// Explicit validation must succeed for valid sequences.
     #[test]
     fn validation_succeeds_for_valid_sequences() {
-        assert_eq!(
-            operation_exit_code(Operation::Validate, analysis(true)),
-            ExitCode::SUCCESS
-        );
+        let (status, output, errors) = run_single(&["luhncalc", "-v", "12345678903"]);
+
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert_eq!(output, b"true\n");
+        assert!(errors.is_empty());
     }
 
     /// Explicit validation must fail for invalid checksums.
     #[test]
     fn validation_fails_for_invalid_checksums() {
+        let (status, output, errors) = run_single(&["luhncalc", "-v", "1234567890"]);
+
+        assert_eq!(status, ExitCode::FAILURE);
+        assert_eq!(output, b"false\n");
+        assert!(errors.is_empty());
+    }
+
+    /// Calculation operations must ignore checksum validity.
+    #[test]
+    fn calculation_operations_ignore_checksum_validity() {
+        for operation in ["-c", "-a"] {
+            for sequence in ["1234567890", "12345678903"] {
+                let (status, _, errors) = run_single(&["luhncalc", operation, sequence]);
+
+                assert_eq!(status, ExitCode::SUCCESS);
+                assert!(errors.is_empty());
+            }
+        }
+    }
+
+    /// Preserve the legacy exit status for malformed arguments.
+    #[test]
+    fn preserves_legacy_input_error_exit_code() {
+        let (status, output, errors) = run_single(&["luhncalc", "12ABC"]);
+
+        assert_eq!(status, ExitCode::FAILURE);
+        assert!(output.is_empty());
+
         assert_eq!(
-            operation_exit_code(Operation::Validate, analysis(false)),
-            ExitCode::FAILURE
+            errors,
+            b"Error: digit sequence must contain only ASCII digits\n"
         );
     }
 
-    /// Check digit calculation and appending must ignore checksum validity.
-    #[test]
-    fn calculation_operations_ignore_checksum_validity() {
-        for operation in [
-            Operation::Validate,
-            Operation::CheckDigit,
-            Operation::Append,
-        ] {
-            if operation == Operation::Validate {
-                continue;
-            }
-
-            for valid in [true, false] {
-                assert_eq!(
-                    operation_exit_code(operation, analysis(valid)),
-                    ExitCode::SUCCESS
-                );
-            }
-        }
-    }
-
-    /// Preserve the original exit status for malformed input.
-    #[test]
-    fn preserves_legacy_input_error_exit_code() {
-        assert_eq!(input_error_exit_code(Operation::Analyze), ExitCode::FAILURE);
-    }
-
-    /// Explicit operations must distinguish malformed input from invalid checksums.
+    /// Explicit operations must report malformed input separately.
     #[test]
     fn explicit_operations_return_input_error() {
-        for operation in [
-            Operation::Validate,
-            Operation::CheckDigit,
-            Operation::Append,
-        ] {
-            assert_eq!(
-                input_error_exit_code(operation),
-                ExitCode::from(EXIT_INVALID_INPUT)
-            );
+        for operation in ["-v", "-c", "-a"] {
+            let (status, output, errors) = run_single(&["luhncalc", operation, "12ABC"]);
+
+            assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+            assert!(output.is_empty());
+            assert!(!errors.is_empty());
         }
     }
 
-    /// Quiet validation must preserve the success exit status.
+    /// Quiet mode must suppress successful validation output.
     #[test]
     fn quiet_validation_succeeds_for_valid_sequences() {
-        let args = Args::try_parse_from(["luhncalc", "-vq", "12345678903"]).unwrap();
-
-        assert_eq!(execute(&args), ExitCode::SUCCESS);
-    }
-
-    /// Quiet validation must preserve the failure exit status.
-    #[test]
-    fn quiet_validation_fails_for_invalid_checksums() {
-        let args = Args::try_parse_from(["luhncalc", "-vq", "1234567890"]).unwrap();
-
-        assert_eq!(execute(&args), ExitCode::FAILURE);
-    }
-
-    /// Quiet validation must preserve malformed input errors.
-    #[test]
-    fn quiet_validation_rejects_malformed_input() {
-        let args = Args::try_parse_from(["luhncalc", "-vq", "12ABC"]).unwrap();
-
-        assert_eq!(execute(&args), ExitCode::from(EXIT_INVALID_INPUT));
-    }
-
-    /// Quiet validation must not write normal output.
-    #[test]
-    fn quiet_mode_suppresses_output() {
-        let args = Args::try_parse_from(["luhncalc", "-vq", "12345678903"]).unwrap();
-
-        let mut output = Vec::new();
-
-        let status = process_sequence(&mut output, &args, args.sequence.as_bytes()).unwrap();
+        let (status, output, errors) = run_single(&["luhncalc", "-vq", "12345678903"]);
 
         assert_eq!(status, ExitCode::SUCCESS);
         assert!(output.is_empty());
+        assert!(errors.is_empty());
     }
 
     /// Quiet mode must preserve invalid checksum status.
     #[test]
-    fn quiet_mode_suppresses_invalid_checksum_output() {
-        let args = Args::try_parse_from(["luhncalc", "-vq", "1234567890"]).unwrap();
-
-        let mut output = Vec::new();
-
-        let status = process_sequence(&mut output, &args, args.sequence.as_bytes()).unwrap();
+    fn quiet_validation_fails_for_invalid_checksums() {
+        let (status, output, errors) = run_single(&["luhncalc", "-vq", "1234567890"]);
 
         assert_eq!(status, ExitCode::FAILURE);
         assert!(output.is_empty());
+        assert!(errors.is_empty());
     }
 
-    /// Normal validation must write the result and a newline.
+    /// Quiet mode must preserve diagnostic messages.
     #[test]
-    fn validation_writes_output() {
-        let args = Args::try_parse_from(["luhncalc", "-v", "12345678903"]).unwrap();
+    fn quiet_validation_rejects_malformed_input() {
+        let (status, output, errors) = run_single(&["luhncalc", "-vq", "12ABC"]);
 
-        let mut output = Vec::new();
+        assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+        assert!(output.is_empty());
+        assert!(!errors.is_empty());
+    }
 
-        let status = process_sequence(&mut output, &args, args.sequence.as_bytes()).unwrap();
+    /// Validate multiple valid sequences.
+    #[test]
+    fn validates_multiple_sequences() {
+        let (status, output, errors) = run_stream(
+            &["luhncalc", "-v", "-"],
+            b"12345678903\n79927398713\n0000000000\n",
+        );
+
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert_eq!(output, b"true\ntrue\ntrue\n");
+        assert!(errors.is_empty());
+    }
+
+    /// Preserve invalid checksum status across subsequent valid lines.
+    #[test]
+    fn preserves_invalid_checksum_status() {
+        let (status, output, errors) = run_stream(
+            &["luhncalc", "-v", "-"],
+            b"12345678903\n1234567890\n79927398713\n",
+        );
+
+        assert_eq!(status, ExitCode::FAILURE);
+        assert_eq!(output, b"true\nfalse\ntrue\n");
+        assert!(errors.is_empty());
+    }
+
+    /// Calculate check digits for multiple sequences.
+    #[test]
+    fn calculates_multiple_check_digits() {
+        let (status, output, errors) =
+            run_stream(&["luhncalc", "-c", "-"], b"1234567890\n7992739871\n19\n");
+
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert_eq!(output, b"3\n3\n0\n");
+        assert!(errors.is_empty());
+    }
+
+    /// Append check digits to multiple sequences.
+    #[test]
+    fn appends_multiple_check_digits() {
+        let (status, output, errors) =
+            run_stream(&["luhncalc", "-a", "-"], b"1234567890\n7992739871\n19\n");
+
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert_eq!(output, b"12345678903\n79927398713\n190\n");
+        assert!(errors.is_empty());
+    }
+
+    /// Separate full analysis results with a blank line.
+    #[test]
+    fn separates_analysis_blocks() {
+        let (status, output, errors) = run_stream(&["luhncalc", "-"], b"1234567890\n12345678903\n");
+
+        assert_eq!(status, ExitCode::SUCCESS);
+
+        assert_eq!(
+            output,
+            b"Sequence:\t1234567890\nValid sequence:\tfalse\nNext digit:\t3\n\
+              \nSequence:\t12345678903\nValid sequence:\ttrue\nNext digit:\t1\n"
+        );
+
+        assert!(errors.is_empty());
+    }
+
+    /// Continue processing after malformed input.
+    #[test]
+    fn continues_after_invalid_input() {
+        let (status, output, errors) = run_stream(
+            &["luhncalc", "-v", "-"],
+            b"12345678903\n12ABC\n79927398713\n",
+        );
+
+        assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+        assert_eq!(output, b"true\nerror\ntrue\n");
+
+        assert_eq!(
+            errors,
+            b"Error: line 2: digit sequence must contain only ASCII digits\n"
+        );
+    }
+
+    /// Prioritize malformed input over invalid checksums.
+    #[test]
+    fn input_errors_take_precedence_over_invalid_checksums() {
+        for input in [&b"1234567890\nABC\n"[..], &b"ABC\n1234567890\n"[..]] {
+            let (status, _, _) = run_stream(&["luhncalc", "-v", "-"], input);
+
+            assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+        }
+    }
+
+    /// Report empty lines while preserving the number of records.
+    #[test]
+    fn reports_empty_lines() {
+        let (status, output, errors) = run_stream(&["luhncalc", "-v", "-"], b"0\n\n0\n");
+
+        assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+        assert_eq!(output, b"true\nerror\ntrue\n");
+
+        assert_eq!(errors, b"Error: line 2: digit sequence cannot be empty\n");
+    }
+
+    /// Reject a completely empty input stream.
+    #[test]
+    fn rejects_empty_stream() {
+        let (status, output, errors) = run_stream(&["luhncalc", "-v", "-"], b"");
+
+        assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+        assert!(output.is_empty());
+        assert_eq!(errors, b"Error: standard input is empty\n");
+    }
+
+    /// Support Windows line endings.
+    #[test]
+    fn supports_windows_line_endings() {
+        let (status, output, errors) =
+            run_stream(&["luhncalc", "-v", "-"], b"12345678903\r\n79927398713\r\n");
+
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert_eq!(output, b"true\ntrue\n");
+        assert!(errors.is_empty());
+    }
+
+    /// Process an unterminated final line.
+    #[test]
+    fn processes_final_line_without_newline() {
+        let (status, output, errors) =
+            run_stream(&["luhncalc", "-v", "-"], b"12345678903\n79927398713");
+
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert_eq!(output, b"true\ntrue\n");
+        assert!(errors.is_empty());
+    }
+
+    /// Reject invalid UTF-8 as malformed ASCII input.
+    #[test]
+    fn rejects_invalid_utf8() {
+        let (status, output, errors) = run_stream(&["luhncalc", "-v", "-"], b"123\xff456\n0\n");
+
+        assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+        assert_eq!(output, b"error\ntrue\n");
+
+        assert_eq!(
+            errors,
+            b"Error: line 1: digit sequence must contain only ASCII digits\n"
+        );
+    }
+
+    /// Suppress all normal output during quiet batch validation.
+    #[test]
+    fn quiet_stream_validation() {
+        let (status, output, errors) =
+            run_stream(&["luhncalc", "-vq", "-"], b"12345678903\n1234567890\n");
+
+        assert_eq!(status, ExitCode::FAILURE);
+        assert!(output.is_empty());
+        assert!(errors.is_empty());
+    }
+
+    /// Preserve errors during quiet batch validation.
+    #[test]
+    fn quiet_stream_preserves_errors() {
+        let (status, output, errors) = run_stream(&["luhncalc", "-vq", "-"], b"0\nABC\n0\n");
+
+        assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+        assert!(output.is_empty());
+
+        assert_eq!(
+            errors,
+            b"Error: line 2: digit sequence must contain only ASCII digits\n"
+        );
+    }
+
+    /// Process sequences spanning multiple algorithm blocks.
+    #[test]
+    fn processes_long_sequences() {
+        let mut input = vec![b'9'; 1_000_000];
+        input.push(b'\n');
+
+        let (status, output, errors) = run_stream(&["luhncalc", "-v", "-"], &input);
 
         assert_eq!(status, ExitCode::SUCCESS);
         assert_eq!(output, b"true\n");
+        assert!(errors.is_empty());
     }
 
-    /// Treat a closed downstream pipe as normal termination.
+    /// Ensure processing outcomes are ordered by severity.
     #[test]
-    fn broken_pipe_exits_successfully() {
-        let error = io::Error::from(io::ErrorKind::BrokenPipe);
-
-        assert_eq!(io_error_exit_code(error), ExitCode::SUCCESS);
+    fn status_ordering_reflects_severity() {
+        assert!(Status::Success < Status::InvalidChecksum);
+        assert!(Status::InvalidChecksum < Status::InvalidInput);
     }
 
-    /// Return the designated exit status for other I/O failures.
+    /// Propagate output writer failures.
     #[test]
-    fn io_failure_returns_io_error() {
-        let error = io::Error::from(io::ErrorKind::PermissionDenied);
+    fn propagates_output_errors() {
+        let mut reader = Cursor::new(b"12345678903\n");
+        let mut output = &mut [0u8; 1][..];
+        let mut errors = Vec::new();
+        let mut status = Status::Success;
 
-        assert_eq!(io_error_exit_code(error), ExitCode::from(EXIT_IO_ERROR));
+        let result = process_stream(
+            &mut reader,
+            &mut output,
+            &mut errors,
+            &Args::try_parse_from(["luhncalc", "-v", "-"]).unwrap(),
+            &mut status,
+        );
+
+        assert!(result.is_err());
     }
 }
