@@ -1,12 +1,201 @@
-//! Command-line argument definitions.
+//! Command-line argument definitions and operation selection.
 
-use clap::Parser;
+use clap::{ArgGroup, Parser};
+
+/// Supported command-line operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Operation {
+    /// Validate the sequence and calculate its next check digit.
+    Analyze,
+
+    /// Validate the existing digit sequence.
+    Validate,
+
+    /// Calculate the next check digit.
+    CheckDigit,
+
+    /// Append the next check digit to the sequence.
+    Append,
+}
 
 /// Command-line arguments for luhncalc.
 #[derive(Debug, Parser)]
 #[command(author, version, about)]
+#[command(group(
+    ArgGroup::new("operation")
+        .args(["validate", "check_digit", "append"])
+        .multiple(false)
+))]
 pub(super) struct Args {
     /// An ASCII digit sequence.
     #[arg(value_name = "SEQUENCE")]
     pub(super) sequence: String,
+
+    /// Validate the digit sequence.
+    #[arg(short = 'v', long, help_heading = "Operations")]
+    validate: bool,
+
+    /// Calculate the next check digit.
+    #[arg(short = 'c', long, help_heading = "Operations")]
+    check_digit: bool,
+
+    /// Append the next check digit to the sequence.
+    #[arg(short = 'a', long, help_heading = "Operations")]
+    append: bool,
+
+    /// Suppress normal output when validating a sequence.
+    #[arg(
+        short = 'q',
+        long,
+        requires = "validate",
+        conflicts_with_all = ["check_digit", "append"],
+        help_heading = "Output options"
+    )]
+    pub(super) quiet: bool,
+}
+
+impl Args {
+    /// Resolve the requested operation.
+    ///
+    /// Clap ensures that operation flags are mutually exclusive.
+    /// Full analysis is performed when no operation is specified.
+    pub(super) fn operation(&self) -> Operation {
+        if self.validate {
+            Operation::Validate
+        } else if self.check_digit {
+            Operation::CheckDigit
+        } else if self.append {
+            Operation::Append
+        } else {
+            Operation::Analyze
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::error::ErrorKind;
+
+    /// Verify that the default operation is full analysis.
+    #[test]
+    fn defaults_to_analyze() {
+        let args = Args::try_parse_from(["luhncalc", "1234567890"]).unwrap();
+
+        assert_eq!(args.operation(), Operation::Analyze);
+    }
+
+    /// Verify that both short and long operation flags are supported.
+    #[test]
+    fn parses_operation_flags() {
+        for (flag, expected) in [
+            ("-v", Operation::Validate),
+            ("--validate", Operation::Validate),
+            ("-c", Operation::CheckDigit),
+            ("--check-digit", Operation::CheckDigit),
+            ("-a", Operation::Append),
+            ("--append", Operation::Append),
+        ] {
+            let args = Args::try_parse_from(["luhncalc", flag, "1234567890"]).unwrap();
+
+            assert_eq!(args.operation(), expected);
+        }
+    }
+
+    /// Reject conflicting operation flags.
+    #[test]
+    fn rejects_conflicting_operations() {
+        for (first, second) in [
+            ("--validate", "--check-digit"),
+            ("--validate", "--append"),
+            ("--check-digit", "--append"),
+        ] {
+            let error =
+                Args::try_parse_from(["luhncalc", first, second, "1234567890"]).unwrap_err();
+
+            assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+        }
+    }
+
+    /// Reject combined short flags for conflicting operations.
+    #[test]
+    fn rejects_conflicting_short_flags() {
+        for flags in ["-vc", "-va", "-ca", "-vca"] {
+            let error = Args::try_parse_from(["luhncalc", flags, "1234567890"]).unwrap_err();
+
+            assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+        }
+    }
+
+    /// Require a positional digit sequence.
+    #[test]
+    fn requires_sequence() {
+        let error = Args::try_parse_from(["luhncalc"]).unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    /// Preserve leading zeros in the supplied sequence.
+    #[test]
+    fn preserves_leading_zeros() {
+        let args = Args::try_parse_from(["luhncalc", "--append", "000123"]).unwrap();
+
+        assert_eq!(args.sequence, "000123");
+    }
+
+    /// Verify that quiet mode is disabled by default.
+    #[test]
+    fn quiet_is_disabled_by_default() {
+        let args = Args::try_parse_from(["luhncalc", "--validate", "1234567890"]).unwrap();
+
+        assert!(!args.quiet);
+    }
+
+    /// Enable quiet mode with explicit validation.
+    #[test]
+    fn accepts_quiet_with_validation() {
+        let args =
+            Args::try_parse_from(["luhncalc", "--validate", "--quiet", "1234567890"]).unwrap();
+
+        assert_eq!(args.operation(), Operation::Validate);
+        assert!(args.quiet);
+    }
+
+    /// Accept combined short flags in either order.
+    #[test]
+    fn accepts_combined_quiet_validation_flags() {
+        for flags in ["-vq", "-qv"] {
+            let args = Args::try_parse_from(["luhncalc", flags, "1234567890"]).unwrap();
+
+            assert_eq!(args.operation(), Operation::Validate);
+            assert!(args.quiet);
+        }
+    }
+
+    /// Reject quiet mode without explicit validation.
+    #[test]
+    fn quiet_requires_validation() {
+        let error = Args::try_parse_from(["luhncalc", "--quiet", "1234567890"]).unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    /// Reject quiet mode with incompatible operations.
+    #[test]
+    fn rejects_quiet_with_other_operations() {
+        for operation in ["--check-digit", "--append"] {
+            let error =
+                Args::try_parse_from(["luhncalc", operation, "--quiet", "1234567890"]).unwrap_err();
+
+            assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+        }
+    }
+
+    /// Verify that the Clap configuration is internally consistent.
+    #[test]
+    fn verifies_command_configuration() {
+        use clap::CommandFactory;
+
+        Args::command().debug_assert();
+    }
 }
