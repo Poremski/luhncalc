@@ -1,25 +1,12 @@
-use clap::Parser;
+#![forbid(unsafe_code)]
 
-#[derive(Parser)]
-#[command(author, version, about)]
-struct Opts {
-    #[arg(help = "A digit sequence")]
-    digit_sequence: String,
-}
+//! Command-line entry point for luhncalc.
 
-fn main() {
-    let args = Opts::parse();
-    let digit_sequence = args.digit_sequence;
+mod cli;
 
-    let analysis = match luhncalc::analyze(&digit_sequence) {
-        Ok(analysis) => analysis,
-        Err(error) => {
-            eprintln!("Error: {}", error);
-            std::process::exit(1);
-        }
-    };
+use std::process::ExitCode;
 
-    println!("Sequence:\t{}", digit_sequence);
-    println!("Valid sequence:\t{}", analysis.valid);
-    println!("Next digit:\t{}", analysis.next_check_digit);
+/// Parse command-line arguments and execute the requested operation.
+fn main() -> ExitCode {
+    cli::run()
 }
