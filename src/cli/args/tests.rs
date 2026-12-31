@@ -234,3 +234,68 @@ fn command_configuration_is_valid() {
 
     Args::command().debug_assert();
 }
+
+/// Resolve both JSON flags without changing the default operation.
+#[test]
+fn accepts_json_output() {
+    for flag in ["-j", "--json"] {
+        let args = Args::try_parse_from(["luhncalc", flag, "00123"]).unwrap();
+        assert_eq!(args.output_mode(), OutputMode::Json);
+        assert_eq!(args.operation(), Operation::Analyze);
+        assert_eq!(args.sequence, "00123");
+    }
+}
+
+/// Allow JSON with each explicit operation for arguments and stdin.
+#[test]
+fn accepts_json_with_all_operations() {
+    for (flags, operation) in [
+        ("-jv", Operation::Validate),
+        ("-jc", Operation::CheckDigit),
+        ("-ja", Operation::Append),
+    ] {
+        for input in ["123", "-"] {
+            let args = Args::try_parse_from(["luhncalc", flags, input]).unwrap();
+            args.validate_options().unwrap();
+            assert_eq!(args.output_mode(), OutputMode::Json);
+            assert_eq!(args.operation(), operation);
+            assert_eq!(args.uses_stdin(), input == "-");
+        }
+    }
+}
+
+/// Reject quiet JSON validation regardless of flag order.
+#[test]
+fn rejects_json_with_quiet() {
+    for flags in [
+        &["--json", "--quiet", "--validate"][..],
+        &["--validate", "--quiet", "--json"],
+        &["-jqv"],
+        &["-vqj"],
+    ] {
+        let args = ["luhncalc"]
+            .into_iter()
+            .chain(flags.iter().copied())
+            .chain(["-"]);
+        assert_eq!(
+            Args::try_parse_from(args).unwrap_err().kind(),
+            ErrorKind::ArgumentConflict
+        );
+    }
+}
+
+/// Allow fail-fast JSON validation only for standard input.
+#[test]
+fn json_fail_fast_requires_stdin() {
+    let args = Args::try_parse_from(["luhncalc", "-jvf", "-"]).unwrap();
+    args.validate_options().unwrap();
+    assert!(args.fail_fast);
+    assert_eq!(args.output_mode(), OutputMode::Json);
+    assert_eq!(args.operation(), Operation::Validate);
+
+    let args = Args::try_parse_from(["luhncalc", "-jvf", "0"]).unwrap();
+    assert_eq!(
+        args.validate_options().unwrap_err().kind(),
+        ErrorKind::ArgumentConflict
+    );
+}

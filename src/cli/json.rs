@@ -71,3 +71,6 @@ pub(super) fn write_error<W: Write>(
 pub(super) fn write_empty_input<W: Write>(writer: &mut W) -> io::Result<()> {
     writer.write_all(b"{\"error\":\"empty_input\"}\n")
 }
+
+#[cfg(test)]
+mod tests;

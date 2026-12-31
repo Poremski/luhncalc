@@ -1,6 +1,7 @@
 //! Unit tests for command-line application logic.
 
 use super::*;
+use serde_json::{Value, json};
 use std::io::Cursor;
 
 /// Process a positional argument using in-memory output buffers.
@@ -453,4 +454,137 @@ fn fail_fast_preserves_first_failure_status() {
     assert_eq!(status, ExitCode::FAILURE);
     assert_eq!(output, b"false\n");
     assert!(errors.is_empty());
+}
+
+/// Parse each output line independently and reject missing or blank records.
+fn json_records(output: &[u8]) -> Vec<Value> {
+    let records = output.strip_suffix(b"\n").expect("missing final newline");
+    records
+        .split(|&byte| byte == b'\n')
+        .map(|line| serde_json::from_slice(line).expect("invalid JSON record"))
+        .collect()
+}
+
+/// Return a complete analysis without treating an invalid checksum as an error.
+#[test]
+fn json_analysis_succeeds_for_invalid_checksum() {
+    let (status, output, errors) = run_single(&["luhncalc", "--json", "1234567890"]);
+    assert_eq!(status, ExitCode::SUCCESS);
+    assert!(errors.is_empty());
+    assert_eq!(
+        json_records(&output),
+        [json!({"sequence":"1234567890","valid":false,"next_check_digit":"3"})]
+    );
+}
+
+/// Preserve validation exit codes for JSON output.
+#[test]
+fn json_validation_preserves_exit_codes() {
+    for (input, valid, expected) in [
+        ("0", true, ExitCode::SUCCESS),
+        ("1", false, ExitCode::FAILURE),
+    ] {
+        let (status, output, errors) = run_single(&["luhncalc", "-jv", input]);
+        assert_eq!(status, expected);
+        assert!(errors.is_empty());
+        assert_eq!(
+            json_records(&output),
+            [json!({"sequence":input,"valid":valid})]
+        );
+    }
+}
+
+/// Report malformed arguments on stdout using the explicit input error code.
+#[test]
+fn json_rejects_malformed_arguments() {
+    for (input, code) in [("", "empty_sequence"), ("12A", "non_ascii_digit")] {
+        let (status, output, errors) = run_single(&["luhncalc", "-j", input]);
+        assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+        assert!(errors.is_empty());
+        assert_eq!(json_records(&output), [json!({"error":code})]);
+    }
+}
+
+/// Keep analysis records adjacent across CRLF and an unterminated final line.
+#[test]
+fn json_lines_omits_blank_separators() {
+    let (status, output, errors) = run_stream(&["luhncalc", "-j", "-"], b"0\r\n1234567890");
+    assert_eq!(status, ExitCode::SUCCESS);
+    assert!(errors.is_empty());
+    assert_eq!(
+        json_records(&output),
+        [
+            json!({"line":1,"sequence":"0","valid":true,"next_check_digit":"0"}),
+            json!({"line":2,"sequence":"1234567890","valid":false,"next_check_digit":"3"}),
+        ]
+    );
+}
+
+/// Keep line numbers aligned and never echo malformed bytes into JSON.
+#[test]
+fn json_lines_continues_after_malformed_input() {
+    let (status, output, errors) = run_stream(&["luhncalc", "-jv", "-"], b"0\n\n\"\\\xff\n1\n0\n");
+    assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+    assert!(errors.is_empty());
+    assert_eq!(
+        json_records(&output),
+        [
+            json!({"line":1,"sequence":"0","valid":true}),
+            json!({"line":2,"error":"empty_sequence"}),
+            json!({"line":3,"error":"non_ascii_digit"}),
+            json!({"line":4,"sequence":"1","valid":false}),
+            json!({"line":5,"sequence":"0","valid":true}),
+        ]
+    );
+}
+
+/// Report empty stdin once without inventing a line number.
+#[test]
+fn json_lines_rejects_empty_stream() {
+    let (status, output, errors) = run_stream(&["luhncalc", "-j", "-"], b"");
+    assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+    assert!(errors.is_empty());
+    assert_eq!(json_records(&output), [json!({"error":"empty_input"})]);
+}
+
+/// Emit the first failed validation and skip subsequent malformed input.
+#[test]
+fn json_fail_fast_stops_at_invalid_checksum() {
+    let (status, output, errors) = run_stream(&["luhncalc", "-jvf", "-"], b"1\nABC\n");
+    assert_eq!(status, ExitCode::FAILURE);
+    assert!(errors.is_empty());
+    assert_eq!(
+        json_records(&output),
+        [json!({"line":1,"sequence":"1","valid":false})]
+    );
+}
+
+/// Append a digit regardless of checksum validity and stop on malformed input.
+#[test]
+fn json_fail_fast_append_stops_at_malformed_input() {
+    let (status, output, errors) = run_stream(&["luhncalc", "-jaf", "-"], b"001\nABC\n0\n");
+    assert_eq!(status, ExitCode::from(EXIT_INVALID_INPUT));
+    assert!(errors.is_empty());
+    assert_eq!(
+        json_records(&output),
+        [
+            json!({"line":1,"sequence":"001","next_check_digit":"8","result":"0018"}),
+            json!({"line":2,"error":"non_ascii_digit"}),
+        ]
+    );
+}
+
+/// Write one check digit per sequence without validating existing checksums.
+#[test]
+fn json_lines_calculates_check_digits() {
+    let (status, output, errors) = run_stream(&["luhncalc", "-jc", "-"], b"19\n7992739871\n");
+    assert_eq!(status, ExitCode::SUCCESS);
+    assert!(errors.is_empty());
+    assert_eq!(
+        json_records(&output),
+        [
+            json!({"line":1,"sequence":"19","next_check_digit":"0"}),
+            json!({"line":2,"sequence":"7992739871","next_check_digit":"3"}),
+        ]
+    );
 }
