@@ -18,6 +18,16 @@ pub(super) enum Operation {
     Append,
 }
 
+/// Supported command-line output modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OutputMode {
+    /// Human-readable output.
+    Text,
+
+    /// Suppress normal output.
+    Quiet,
+}
+
 /// Command-line arguments for luhncalc.
 #[derive(Debug, Parser)]
 #[command(author, version, about)]
@@ -51,7 +61,7 @@ pub(super) struct Args {
         conflicts_with_all = ["check_digit", "append"],
         help_heading = "Output options"
     )]
-    pub(super) quiet: bool,
+    quiet: bool,
 
     /// Stop processing at the first input or validation failure.
     #[arg(short = 'f', long, help_heading = "Processing options")]
@@ -72,6 +82,17 @@ impl Args {
             Operation::Append
         } else {
             Operation::Analyze
+        }
+    }
+
+    /// Resolve the requested output mode.
+    ///
+    /// Human-readable text is used when no output flag is specified.
+    pub(super) fn output_mode(&self) -> OutputMode {
+        if self.quiet {
+            OutputMode::Quiet
+        } else {
+            OutputMode::Text
         }
     }
 
@@ -169,12 +190,22 @@ mod tests {
         assert_eq!(args.sequence, "000123");
     }
 
-    /// Verify that quiet mode is disabled by default.
+    /// Use human-readable output by default.
     #[test]
-    fn quiet_is_disabled_by_default() {
-        let args = Args::try_parse_from(["luhncalc", "--validate", "1234567890"]).unwrap();
+    fn defaults_to_text_output() {
+        let args = Args::try_parse_from(["luhncalc", "1234567890"]).unwrap();
 
-        assert!(!args.quiet);
+        assert_eq!(args.output_mode(), OutputMode::Text);
+    }
+
+    /// Use text output for all operations without output flags.
+    #[test]
+    fn operations_default_to_text_output() {
+        for flag in ["-v", "-c", "-a"] {
+            let args = Args::try_parse_from(["luhncalc", flag, "1234567890"]).unwrap();
+
+            assert_eq!(args.output_mode(), OutputMode::Text);
+        }
     }
 
     /// Enable quiet mode with explicit validation.
@@ -184,7 +215,7 @@ mod tests {
             Args::try_parse_from(["luhncalc", "--validate", "--quiet", "1234567890"]).unwrap();
 
         assert_eq!(args.operation(), Operation::Validate);
-        assert!(args.quiet);
+        assert_eq!(args.output_mode(), OutputMode::Quiet);
     }
 
     /// Accept combined short flags in either order.
@@ -194,7 +225,7 @@ mod tests {
             let args = Args::try_parse_from(["luhncalc", flags, "1234567890"]).unwrap();
 
             assert_eq!(args.operation(), Operation::Validate);
-            assert!(args.quiet);
+            assert_eq!(args.output_mode(), OutputMode::Quiet);
         }
     }
 
@@ -224,6 +255,7 @@ mod tests {
 
         assert!(args.uses_stdin());
         assert_eq!(args.operation(), Operation::Analyze);
+        assert_eq!(args.output_mode(), OutputMode::Text);
     }
 
     /// Recognize standard input with all supported operations.
@@ -238,6 +270,7 @@ mod tests {
 
             assert!(args.uses_stdin());
             assert_eq!(args.operation(), expected);
+            assert_eq!(args.output_mode(), OutputMode::Text);
         }
     }
 
@@ -247,7 +280,7 @@ mod tests {
         let args = Args::try_parse_from(["luhncalc", "-vq", "-"]).unwrap();
 
         assert!(args.uses_stdin());
-        assert!(args.quiet);
+        assert_eq!(args.output_mode(), OutputMode::Quiet);
     }
 
     /// Treat a regular digit sequence as a positional argument.
@@ -256,14 +289,6 @@ mod tests {
         let args = Args::try_parse_from(["luhncalc", "1234567890"]).unwrap();
 
         assert!(!args.uses_stdin());
-    }
-
-    /// Verify that the Clap configuration is internally consistent.
-    #[test]
-    fn verifies_command_configuration() {
-        use clap::CommandFactory;
-
-        Args::command().debug_assert();
     }
 
     /// Verify that fail-fast mode is disabled by default.
@@ -296,6 +321,17 @@ mod tests {
         }
     }
 
+    /// Preserve quiet output when combined with fail-fast mode.
+    #[test]
+    fn accepts_quiet_fail_fast_output() {
+        let args = Args::try_parse_from(["luhncalc", "-vqf", "-"]).unwrap();
+
+        assert_eq!(args.operation(), Operation::Validate);
+        assert_eq!(args.output_mode(), OutputMode::Quiet);
+        assert!(args.fail_fast);
+        assert!(args.uses_stdin());
+    }
+
     /// Reject fail-fast mode for positional digit sequences.
     #[test]
     fn rejects_fail_fast_without_stdin() {
@@ -312,5 +348,13 @@ mod tests {
         let args = Args::try_parse_from(["luhncalc", "--validate", "1234567890"]).unwrap();
 
         assert!(args.validate_options().is_ok());
+    }
+
+    /// Verify that the Clap configuration is internally consistent.
+    #[test]
+    fn verifies_command_configuration() {
+        use clap::CommandFactory;
+
+        Args::command().debug_assert();
     }
 }

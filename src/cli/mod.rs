@@ -8,8 +8,9 @@ use std::io::{self, BufRead, BufWriter, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
+use luhncalc::DigitSequenceError;
 
-use self::args::{Args, Operation};
+use self::args::{Args, Operation, OutputMode};
 
 /// Exit status for malformed input in explicit operation modes.
 const EXIT_INVALID_INPUT: u8 = 2;
@@ -119,11 +120,14 @@ fn process_stream<R: BufRead, W: Write, E: Write>(
     let mut buffer = Vec::new();
     let mut line_number = 0u64;
 
+    let operation = args.operation();
+    let output_mode = args.output_mode();
+
     while input::read_sequence(reader, &mut buffer)? {
         line_number += 1;
 
-        // Separate full analysis blocks with a blank line.
-        if line_number > 1 && args.operation() == Operation::Analyze {
+        // Separate human-readable analysis blocks with a blank line.
+        if line_number > 1 && operation == Operation::Analyze && output_mode == OutputMode::Text {
             writer.write_all(b"\n")?;
         }
 
@@ -147,7 +151,8 @@ fn process_stream<R: BufRead, W: Write, E: Write>(
 /// Process a single sequence from an argument or input stream.
 ///
 /// Malformed input is reported separately from checksum failures.
-/// Streaming operations preserve one output record per input line.
+/// Streaming operations preserve one output record per input line
+/// unless quiet mode is enabled.
 ///
 /// # Errors
 /// Returns an error if writing the result or diagnostic fails.
@@ -160,6 +165,7 @@ fn process_sequence<W: Write, E: Write>(
     status: &mut Status,
 ) -> io::Result<()> {
     let operation = args.operation();
+    let output_mode = args.output_mode();
 
     let analysis = match luhncalc::analyze_bytes(sequence) {
         Ok(analysis) => analysis,
@@ -167,11 +173,43 @@ fn process_sequence<W: Write, E: Write>(
         Err(error) => {
             *status = Status::InvalidInput;
 
+            return report_input_error(writer, errors, output_mode, &error, line_number);
+        }
+    };
+
+    if operation == Operation::Validate && !analysis.valid {
+        *status = (*status).max(Status::InvalidChecksum);
+    }
+
+    match output_mode {
+        OutputMode::Text => output::write_result(writer, operation, sequence, analysis),
+
+        OutputMode::Quiet => Ok(()),
+    }
+}
+
+/// Report malformed input according to the selected output mode.
+///
+/// Human-readable diagnostics are written to stderr. Streaming
+/// operations also emit an error placeholder to preserve record
+/// alignment unless quiet mode is enabled.
+///
+/// # Errors
+/// Returns an error if writing the diagnostic or placeholder fails.
+fn report_input_error<W: Write, E: Write>(
+    writer: &mut W,
+    errors: &mut E,
+    output_mode: OutputMode,
+    error: &DigitSequenceError,
+    line_number: Option<u64>,
+) -> io::Result<()> {
+    match output_mode {
+        OutputMode::Text | OutputMode::Quiet => {
             match line_number {
                 Some(line) => {
                     writeln!(errors, "Error: line {line}: {error}")?;
 
-                    if !args.quiet {
+                    if output_mode == OutputMode::Text {
                         writer.write_all(b"error\n")?;
                     }
                 }
@@ -181,19 +219,9 @@ fn process_sequence<W: Write, E: Write>(
                 }
             }
 
-            return Ok(());
+            Ok(())
         }
-    };
-
-    if operation == Operation::Validate && !analysis.valid {
-        *status = (*status).max(Status::InvalidChecksum);
     }
-
-    if !args.quiet {
-        output::write_result(writer, operation, sequence, analysis)?;
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -204,6 +232,8 @@ mod tests {
     /// Process a positional argument using in-memory output buffers.
     fn run_single(arguments: &[&str]) -> (ExitCode, Vec<u8>, Vec<u8>) {
         let args = Args::try_parse_from(arguments.iter().copied()).unwrap();
+
+        args.validate_options().unwrap();
 
         let mut output = Vec::new();
         let mut errors = Vec::new();
@@ -225,6 +255,8 @@ mod tests {
     /// Process standard input using in-memory input and output buffers.
     fn run_stream(arguments: &[&str], input: &[u8]) -> (ExitCode, Vec<u8>, Vec<u8>) {
         let args = Args::try_parse_from(arguments.iter().copied()).unwrap();
+
+        args.validate_options().unwrap();
 
         let mut reader = Cursor::new(input);
         let mut output = Vec::new();
