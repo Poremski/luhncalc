@@ -19,6 +19,33 @@ const INPUT_LENGTHS: [usize; 11] = [
     1, 10, 16, 19, 29, 256, 4_095, 4_096, 4_097, 65_536, 1_000_000,
 ];
 
+/// Number of samples collected for each benchmark.
+const SAMPLE_SIZE: usize = 100;
+
+/// Warm-up duration before collecting measurements.
+const WARM_UP_TIME: Duration = Duration::from_secs(2);
+
+/// Default measurement duration for regular inputs.
+const MEASUREMENT_TIME: Duration = Duration::from_secs(5);
+
+/// Extended measurement duration for large inputs.
+const LARGE_INPUT_MEASUREMENT_TIME: Duration = Duration::from_secs(10);
+
+/// Minimum input length in bytes requiring extended measurement time.
+const LARGE_INPUT_THRESHOLD: usize = 1_000_000;
+
+/// Return the measurement duration appropriate for the input length.
+///
+/// Large inputs require additional time to collect the configured
+/// number of samples without reducing statistical accuracy.
+fn measurement_duration(length: usize) -> Duration {
+    if length >= LARGE_INPUT_THRESHOLD {
+        LARGE_INPUT_MEASUREMENT_TIME
+    } else {
+        MEASUREMENT_TIME
+    }
+}
+
 /// Generate a deterministic sequence of ASCII digits.
 ///
 /// Input generation takes place outside the measured operation.
@@ -35,6 +62,7 @@ fn benchmark_string_operation<T>(c: &mut Criterion, name: &str, operation: impl 
     for length in INPUT_LENGTHS {
         let sequence = generate_sequence(length);
 
+        group.measurement_time(measurement_duration(length));
         group.throughput(Throughput::Bytes(length as u64));
 
         group.bench_with_input(
@@ -58,6 +86,7 @@ fn benchmark_byte_operation<T>(c: &mut Criterion, name: &str, operation: impl Fn
     for length in INPUT_LENGTHS {
         let sequence = generate_sequence(length);
 
+        group.measurement_time(measurement_duration(length));
         group.throughput(Throughput::Bytes(length as u64));
 
         group.bench_with_input(
@@ -104,6 +133,7 @@ fn benchmark_from_utf8(c: &mut Criterion) {
     for length in INPUT_LENGTHS {
         let sequence = generate_sequence(length);
 
+        group.measurement_time(measurement_duration(length));
         group.throughput(Throughput::Bytes(length as u64));
 
         group.bench_with_input(
@@ -231,12 +261,15 @@ fn benchmark_invalid_bytes(c: &mut Criterion) {
     group.finish();
 }
 
-/// Configure benchmark sampling and measurement duration.
+/// Configure default benchmark sampling and measurement durations.
+///
+/// Individual benchmarks may override the measurement duration
+/// depending on the input length.
 fn criterion_config() -> Criterion {
     Criterion::default()
-        .sample_size(100)
-        .warm_up_time(Duration::from_secs(2))
-        .measurement_time(Duration::from_secs(5))
+        .sample_size(SAMPLE_SIZE)
+        .warm_up_time(WARM_UP_TIME)
+        .measurement_time(MEASUREMENT_TIME)
 }
 
 criterion_group! {
